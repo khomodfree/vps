@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       ngrokToken:
-        description: 'Ngrok Authtoken (BẮT BUỘC - lấy trên web ngrok)'
+        description: 'Ngrok Authtoken (BẮT BUỘC - dán token vào đây)'
         required: true
         default: ''
 
@@ -25,33 +25,41 @@ jobs:
       - name: Thiết lập Windows RDP + Ngrok
         shell: pwsh
         env:
-          USER_IN: ${{ github.event.inputs.customUsername || '' }}
-          PASS_IN: ${{ github.event.inputs.customPassword || '' }}
-          NGROK_TOKEN: ${{ github.event.inputs.ngrokToken || '' }}
+          USER_IN: ${{ github.event.inputs.customUsername }}
+          PASS_IN: ${{ github.event.inputs.customPassword }}
+          NGROK_TOKEN: ${{ github.event.inputs.ngrokToken }}
         run: |
           $ErrorActionPreference = "Stop"
 
-          # 1. Kiểm tra token
-          if ([string]::IsNullOrWhiteSpace($env:NGROK_TOKEN)) {
-            Write-Host "❌ [LỖI] Chưa nhập ngrokToken!"
+          # 1. Kiểm tra token (cắt khoảng trắng nếu có)
+          $token = $env:NGROK_TOKEN
+          if ($null -eq $token) { $token = "" }
+          $token = $token.Trim()
+
+          Write-Host "Độ dài token nhận được: $($token.Length) ký tự"
+
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "❌ [LỖI] Chưa nhập ngrokToken! (Độ dài = 0)"
             exit 1
           }
-          Write-Host "::add-mask::$env:NGROK_TOKEN"
+          Write-Host "::add-mask::$token"
 
           # 2. Tạo Username (nếu trống)
-          if ([string]::IsNullOrWhiteSpace($env:USER_IN)) {
+          $u = "$env:USER_IN".Trim()
+          if ([string]::IsNullOrWhiteSpace($u)) {
             $suffix = -join ((1..5) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
             $USER = "rdp$suffix"
           } else {
-            $USER = $env:USER_IN
+            $USER = $u
           }
 
-          # 3. Tạo Password (nếu trống) - ĐÃ SỬA LỖI CHO PWSh 7
-          if ([string]::IsNullOrWhiteSpace($env:PASS_IN)) {
+          # 3. Tạo Password (nếu trống)
+          $p = "$env:PASS_IN".Trim()
+          if ([string]::IsNullOrWhiteSpace($p)) {
             $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%"
             $PASS = -join ((1..14) | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
           } else {
-            $PASS = $env:PASS_IN
+            $PASS = $p
           }
           Write-Host "::add-mask::$PASS"
 
@@ -78,7 +86,7 @@ jobs:
           Invoke-WebRequest -Uri "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath $ngrokDir -Force
           $ngrok = "$ngrokDir\ngrok.exe"
-          & $ngrok config add-authtoken $env:NGROK_TOKEN | Out-Null
+          & $ngrok config add-authtoken $token | Out-Null
 
           # 7. Chạy ngrok TCP 3389
           $log = "$env:RUNNER_TEMP\ngrok.log"
@@ -99,12 +107,13 @@ jobs:
           if (-not $url) {
             Write-Host "❌ [LỖI] Không lấy được link ngrok. Kiểm tra lại Token!"
             Get-Content $log -ErrorAction SilentlyContinue
+            Get-Content "$env:RUNNER_TEMP\ngrok.err" -ErrorAction SilentlyContinue
             exit 1
           }
 
           $hostPort = $url -replace '^tcp://',''
 
-          # 8. HIỂN THỊ THÔNG TIN KẾT NỐI GỌN GÀNG
+          # 8. Thông tin kết nối
           Write-Host ""
           Write-Host "=================================================="
           Write-Host "         THÔNG TIN KẾT NỐI RDP CỦA BẠN"
@@ -113,16 +122,13 @@ jobs:
           Write-Host "  Tên đăng nhập     : $USER"
           Write-Host "  Mật khẩu          : $PASS"
           Write-Host "--------------------------------------------------"
-          Write-Host "  Hướng dẫn:"
-          Write-Host "  1. Mở ứng dụng Remote Desktop (RDP)"
-          Write-Host "  2. Điền địa chỉ, user, pass như trên"
-          Write-Host "  3. Bấm Connect -> Yes để vào máy"
-          Write-Host "=================================================="
-          Write-Host "  (Link cố định trong suốt phiên, không tự đổi)"
+          Write-Host "  1. Mở Remote Desktop Connection"
+          Write-Host "  2. Điền đúng 3 thông tin trên"
+          Write-Host "  3. Bấm Connect -> Yes"
           Write-Host "=================================================="
           Write-Host ""
 
-          # 9. Giữ máy chạy ổn định trong 360 phút
+          # 9. Giữ chạy nền 360 phút
           $end = (Get-Date).AddMinutes(360)
           while ((Get-Date) -lt $end) {
             Start-Sleep -Seconds 60
