@@ -1,14 +1,18 @@
-name: Windows RDP Workspace (ProxVN - No Token)
+name: Windows RDP Workspace (Tailscale - Build APK)
 
 on:
   workflow_dispatch:
     inputs:
-      customUsername:
-        description: 'Tên đăng nhập RDP (bỏ trống = tự tạo ngẫu nhiên)'
-        required: false
+      tsAuthKey:
+        description: 'Tailscale Auth Key (BẮT BUỘC - dạng tskey-auth-...)'
+        required: true
         default: ''
+      customUsername:
+        description: 'Username RDP (bỏ trống = builder)'
+        required: false
+        default: 'builder'
       customPassword:
-        description: 'Mật khẩu RDP (bỏ trống = tự tạo ngẫu nhiên)'
+        description: 'Password RDP (bỏ trống = tự tạo ngẫu nhiên)'
         required: false
         default: ''
 
@@ -18,22 +22,27 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Thiết lập Windows RDP + ProxVN
+      - name: Thiết lập RDP + Tailscale + Android SDK
         shell: pwsh
         env:
+          TS_AUTHKEY: ${{ github.event.inputs.tsAuthKey }}
           USER_IN: ${{ github.event.inputs.customUsername }}
           PASS_IN: ${{ github.event.inputs.customPassword }}
         run: |
           $ErrorActionPreference = "Stop"
 
-          # 1. Username
-          $u = "$env:USER_IN".Trim()
-          if ([string]::IsNullOrWhiteSpace($u)) {
-            $suffix = -join ((1..5) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
-            $USER = "rdp$suffix"
-          } else { $USER = $u }
+          # 1. Kiểm tra Auth Key
+          $key = "$env:TS_AUTHKEY".Trim()
+          if ([string]::IsNullOrWhiteSpace($key)) {
+            Write-Host "❌ Chưa nhập Tailscale Auth Key!"
+            exit 1
+          }
+          Write-Host "::add-mask::$key"
 
-          # 2. Password
+          # 2. Username & Password
+          $u = "$env:USER_IN".Trim()
+          if ([string]::IsNullOrWhiteSpace($u)) { $USER = "builder" } else { $USER = $u }
+
           $p = "$env:PASS_IN".Trim()
           if ([string]::IsNullOrWhiteSpace($p)) {
             $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%"
@@ -41,13 +50,13 @@ jobs:
           } else { $PASS = $p }
           Write-Host "::add-mask::$PASS"
 
-          # 3. Bật RDP + tối ưu
+          # 3. Bật RDP & tối ưu
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 0 -ErrorAction SilentlyContinue
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'DWMFRAMEINTERVAL' -Value 15 -ErrorAction SilentlyContinue
 
-          # 4. Tạo user
+          # 4. Tạo tài khoản RDP
           $secure = ConvertTo-SecureString $PASS -AsPlainText -Force
           if (-not (Get-LocalUser -Name $USER -ErrorAction SilentlyContinue)) {
             New-LocalUser -Name $USER -Password $secure -FullName "RDP User" -PasswordNeverExpires
@@ -57,76 +66,42 @@ jobs:
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member $USER -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Administrators" -Member $USER -ErrorAction SilentlyContinue
 
-          # 5. Tải ProxVN (bản Go, binary Windows)
-          $proxDir = "$env:RUNNER_TEMP\proxvn"
-          New-Item -ItemType Directory -Force -Path $proxDir | Out-Null
-          $proxExe = "$proxDir\proxvn.exe"
+          # 5. Cài & kết nối Tailscale
+          Write-Host "[INFO] Đang cài Tailscale..."
+          choco install tailscale -y --no-progress | Out-Null
+          $tsPath = "C:\Program Files\Tailscale\tailscale.exe"
+          & $tsPath up --authkey $key --hostname "gha-build-apk" --accept-routes
 
-          # Tải từ GitHub Release (hoặc build nếu cần)
-          $zipUrl = "https://github.com/ProxVN/ProxVN/releases/latest/download/proxvn-windows-amd64.zip"
-          try {
-            Invoke-WebRequest -Uri $zipUrl -OutFile "$env:RUNNER_TEMP\proxvn.zip" -UseBasicParsing
-            Expand-Archive "$env:RUNNER_TEMP\proxvn.zip" -DestinationPath $proxDir -Force
-          } catch {
-            Write-Host "[CẢNH BÁO] Không tải được bản release, thử dùng go install..."
-            # Fallback: cài Go và build từ source
-            choco install golang -y --no-progress
-            $env:Path = "C:\Program Files\Go\bin;$env:Path"
-            go install github.com/ProxVN/ProxVN@latest
-            $proxExe = "$env:USERPROFILE\go\bin\proxvn.exe"
-          }
-
-          if (-not (Test-Path $proxExe)) {
-            Write-Host "❌ [LỖI] Không tìm thấy proxvn.exe!"
+          $tsIP = (& $tsPath ip -4 | Select-Object -First 1).Trim()
+          if ([string]::IsNullOrWhiteSpace($tsIP)) {
+            Write-Host "❌ Không lấy được IP Tailscale!"
             exit 1
           }
 
-          # 6. Chạy ProxVN tunnel cổng 3389 tới server công cộng
-          $log = "$env:RUNNER_TEMP\proxvn.log"
-          Start-Process -FilePath $proxExe -ArgumentList "3389" -RedirectStandardOutput $log -RedirectStandardError "$env:RUNNER_TEMP\proxvn.err" -NoNewWindow
-
-          # Đợi lấy địa chỉ kết nối
-          $addr = $null
-          for ($i = 0; $i -lt 40; $i++) {
-            Start-Sleep -Seconds 2
-            if (Test-Path $log) {
-              $m = Select-String -Path $log -Pattern '(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+)' -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($m) { $addr = $m.Matches[0].Value; break }
-            }
-            if (Test-Path "$env:RUNNER_TEMP\proxvn.err") {
-              $m2 = Select-String -Path "$env:RUNNER_TEMP\proxvn.err" -Pattern '(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+)' -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($m2) { $addr = $m2.Matches[0].Value; break }
-            }
-          }
-
-          if (-not $addr) {
-            Write-Host "❌ [LỖI] Không lấy được địa chỉ ProxVN. Log:"
-            Get-Content $log -ErrorAction SilentlyContinue
-            Get-Content "$env:RUNNER_TEMP\proxvn.err" -ErrorAction SilentlyContinue
-            exit 1
-          }
+          # 6. Cài môi trường build APK
+          Write-Host "[INFO] Đang cài OpenJDK 17 & Android SDK..."
+          choco install -y openjdk17 android-sdk --no-progress | Out-Null
+          $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-17"
+          $env:ANDROID_HOME = "C:\Android\android-sdk"
 
           # 7. In thông tin kết nối
           Write-Host ""
           Write-Host "=================================================="
-          Write-Host "         THÔNG TIN KẾT NỐI RDP (PROXVN)"
+          Write-Host "         THÔNG TIN KẾT NỐI RDP (TAILSCALE)"
           Write-Host "=================================================="
-          Write-Host "  Địa chỉ (PC Name) : $addr"
-          Write-Host "  Tên đăng nhập     : $USER"
-          Write-Host "  Mật khẩu          : $PASS"
+          Write-Host "  PC Name (IP) : $tsIP"
+          Write-Host "  Username     : $USER"
+          Write-Host "  Password     : $PASS"
           Write-Host "--------------------------------------------------"
-          Write-Host "  1. Mở Remote Desktop Connection"
-          Write-Host "  2. Điền đúng 3 thông tin trên"
-          Write-Host "  3. Bấm Connect -> Yes"
+          Write-Host "  1. Bật Tailscale trên máy/điện thoại của bạn"
+          Write-Host "  2. Mở Remote Desktop -> nhập IP: $tsIP"
+          Write-Host "  3. Nhập Username/Password -> Connect"
           Write-Host "=================================================="
+          Write-Host "  IP CỐ ĐỊNH suốt phiên, không tự đổi."
           Write-Host ""
 
-          # 8. Giữ sống 360 phút
+          # 8. Giữ chạy 360 phút
           $end = (Get-Date).AddMinutes(360)
           while ((Get-Date) -lt $end) {
             Start-Sleep -Seconds 60
-            if (-not (Get-Process proxvn -ErrorAction SilentlyContinue)) {
-              Write-Host "❌ [LỖI] ProxVN đã chết giữa phiên!"
-              exit 1
-            }
           }
