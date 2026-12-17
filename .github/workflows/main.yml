@@ -1,161 +1,208 @@
-name: ThyoCloud Personal Workspace (Fast)
+name: Personal RDP Workspace (Offline / Stable Tunnel)
 
 on:
   workflow_dispatch:
     inputs:
       osChoice:
-        description: 'Pilih Versi OS / Game Environment'
+        description: 'Chọn môi trường'
         required: true
         type: choice
-        default: 'ubuntu-xfce'
+        default: 'windows-2025'
         options:
-          - windows-latest
-          - windows-winrust
           - windows-2025
           - windows-2022
-          - tiny11
-          - ubuntu-xfce
-          - ubuntu-lxqt
-          - ubuntu-mate
-          - ubuntu-latest
+          - windows-latest
           - ubuntu-24.04
-          - ubuntu-22.04
-          - macos-15
-          - macos-26
-          - macos-15-intel
-          - macos-latest
-          - game-cxw-26.3
-          - minecraft-1.21.11
-          - minecraft-1.21.10
-          - minecraft-1.21.9
-          - minecraft-1.21.8
-          - minecraft-1.21.7
-          - minecraft-1.21.6
-          - minecraft-1.21.5
-          - minecraft-1.21.4
-          - minecraft-1.21.3
-          - minecraft-1.21.2
-          - minecraft-1.21.1
-          - minecraft-1.20.6
-          - minecraft-1.20.4
-          - minecraft-1.20.1
-          - minecraft-1.19.4
-          - minecraft-1.18.2
-          - minecraft-1.16.5
-          - minecraft-1.12.2
-          - minecraft-1.8.9
       customUsername:
-        description: 'Username Akses (Opsional - Default: thyocloud)'
+        description: 'Username RDP (bỏ trống = tự sinh ngẫu nhiên)'
         required: false
-        default: 'thyocloud'
+        default: ''
       customPassword:
-        description: 'Password Kustom (Opsional - Kosongkan untuk Acak Otomatis)'
+        description: 'Password RDP (bỏ trống = tự sinh ngẫu nhiên)'
         required: false
+        default: ''
+      ngrokToken:
+        description: 'Ngrok Authtoken (BẮT BUỘC - lấy tại ngrok.com)'
+        required: true
         default: ''
 
 jobs:
   deploy-workspace:
-    runs-on: ${{ ((github.event.inputs.osChoice || 'ubuntu-xfce') == 'tiny11' && 'ubuntu-22.04') || ((github.event.inputs.osChoice || 'ubuntu-xfce') == 'windows-winrust' && 'windows-latest') || (((github.event.inputs.osChoice || 'ubuntu-xfce') == 'ubuntu-xfce' || (github.event.inputs.osChoice || 'ubuntu-xfce') == 'ubuntu-lxqt' || (github.event.inputs.osChoice || 'ubuntu-xfce') == 'ubuntu-mate' || startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'minecraft-') || startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'game-')) && 'ubuntu-24.04') || (github.event.inputs.osChoice || 'ubuntu-xfce') }}
+    runs-on: ${{ github.event.inputs.osChoice || 'windows-2025' }}
     timeout-minutes: 360
 
     steps:
-      - name: Menghubungkan ke ThyoCloud Service (Windows)
-        if: ${{ startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'windows') }}
+      - name: RDP + ngrok TCP (Windows)
+        if: ${{ startsWith(github.event.inputs.osChoice || 'windows-2025', 'windows') }}
         shell: pwsh
         env:
-          USER: ${{ github.event.inputs.customUsername || 'thyocloud' }}
-          PASS: ${{ github.event.inputs.customPassword || '' }}
-          REPO: ${{ github.event.repository.name }}
-          OS_TYPE: ${{ github.event.inputs.osChoice || 'ubuntu-xfce' }}
-          TIMEOUT_MIN: '360'
+          USER_IN: ${{ github.event.inputs.customUsername || '' }}
+          PASS_IN: ${{ github.event.inputs.customPassword || '' }}
+          NGROK_TOKEN: ${{ github.event.inputs.ngrokToken || '' }}
         run: |
-          if (-not [string]::IsNullOrWhiteSpace($env:PASS)) { Write-Host "::add-mask::$env:PASS" }
-          Write-Host "Environment Terpilih: $env:OS_TYPE (Batas Timer: $env:TIMEOUT_MIN Menit)"
-          Write-Host "Verifikasi Akses Fast Mode ke ThyoCloud..."
+          $ErrorActionPreference = "Stop"
 
-          $webUrl = "https://thyo.cloud/api/get-core"
-
-          $body = @{
-            username       = $env:USER
-            password       = $env:PASS
-            repo           = $env:REPO
-            os             = $env:OS_TYPE
-            timeoutMinutes = [int]$env:TIMEOUT_MIN
-          } | ConvertTo-Json
-
-          $req = $null
-          try {
-            $req = Invoke-RestMethod -Uri $webUrl -Method Post -Body $body -ContentType "application/json"
-          } catch {
-            Write-Host "[ERROR JARINGAN] Gagal menghubungi API: $($_.Exception.Message)"
+          # --- Token bắt buộc ---
+          if ([string]::IsNullOrWhiteSpace($env:NGROK_TOKEN)) {
+            Write-Host "[ERROR] Thiếu ngrokToken. Hãy nhập token khi chạy workflow."
             exit 1
           }
+          Write-Host "::add-mask::$env:NGROK_TOKEN"
 
-          if ($req.success -eq $true) {
-            Write-Host "[OK] Akses Diterima! Menyiapkan Workspace..."
-            Invoke-Expression $req.script
+          # --- Username: trống thì sinh ngẫu nhiên ---
+          if ([string]::IsNullOrWhiteSpace($env:USER_IN)) {
+            $suffix = -join ((1..6) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
+            $USER = "rdp$suffix"
+            Write-Host "[INFO] Username để trống -> tự sinh: $USER"
           } else {
-            Write-Host "[GAGAL] $($req.message)"
+            $USER = $env:USER_IN
+          }
+
+          # --- Password: trống thì sinh ngẫu nhiên ---
+          if ([string]::IsNullOrWhiteSpace($env:PASS_IN)) {
+            Add-Type -AssemblyName System.Web
+            $PASS = [System.Web.Security.Membership]::GeneratePassword(16, 4)
+            Write-Host "[INFO] Password để trống -> tự sinh."
+          } else {
+            $PASS = $env:PASS_IN
+          }
+          Write-Host "::add-mask::$PASS"
+
+          # --- Bật RDP ---
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 0 -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'DWMFRAMEINTERVAL' -Value 15 -ErrorAction SilentlyContinue
+
+          # --- Tạo user ---
+          $secure = ConvertTo-SecureString $PASS -AsPlainText -Force
+          if (-not (Get-LocalUser -Name $USER -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name $USER -Password $secure -FullName "RDP User" -PasswordNeverExpires
+          } else {
+            Set-LocalUser -Name $USER -Password $secure
+          }
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $USER -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Administrators" -Member $USER -ErrorAction SilentlyContinue
+
+          # --- Tải ngrok ---
+          $ngrokDir = "$env:RUNNER_TEMP\ngrok"
+          New-Item -ItemType Directory -Force -Path $ngrokDir | Out-Null
+          $zip = "$env:RUNNER_TEMP\ngrok.zip"
+          Invoke-WebRequest -Uri "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $ngrokDir -Force
+          $ngrok = "$ngrokDir\ngrok.exe"
+          & $ngrok config add-authtoken $env:NGROK_TOKEN | Out-Null
+
+          # --- Chạy ngrok TCP 3389 ---
+          $log = "$env:RUNNER_TEMP\ngrok.log"
+          Start-Process -FilePath $ngrok -ArgumentList "tcp","3389","--log","stdout","--log-format","logfmt" -RedirectStandardOutput $log -RedirectStandardError "$env:RUNNER_TEMP\ngrok.err" -NoNewWindow
+
+          $url = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 2
+            if (Test-Path $log) {
+              $line = Select-String -Path $log -Pattern 'url=tcp://\S+' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($line) {
+                $url = ($line.Line -replace '.*url=(tcp://\S+).*','$1')
+                break
+              }
+            }
+          }
+          if (-not $url) {
+            Write-Host "[ERROR] Không lấy được URL ngrok. Log:"
+            Get-Content $log -ErrorAction SilentlyContinue
+            Get-Content "$env:RUNNER_TEMP\ngrok.err" -ErrorAction SilentlyContinue
             exit 1
           }
 
-      - name: Menghubungkan ke ThyoCloud Service (Linux / Ubuntu GUI / Tiny11 / Games)
-        if: ${{ startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'ubuntu') || (github.event.inputs.osChoice || 'ubuntu-xfce') == 'tiny11' || startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'minecraft-') || startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'game-') }}
+          Write-Host "========================================="
+          Write-Host " USER    : $USER"
+          Write-Host " PASS    : $PASS"
+          Write-Host " RDP HOST: $url"
+          Write-Host "========================================="
+          Write-Host "Link CỐ ĐỊNH suốt phiên. Không tự đổi."
+
+          # --- Watchdog ---
+          $end = (Get-Date).AddMinutes(360)
+          while ((Get-Date) -lt $end) {
+            Start-Sleep -Seconds 60
+            if (-not (Get-Process ngrok -ErrorAction SilentlyContinue)) {
+              Write-Host "[ERROR] ngrok đã chết giữa phiên. Link cũ không còn dùng được."
+              exit 1
+            }
+          }
+
+      - name: RDP + ngrok TCP (Linux)
+        if: ${{ startsWith(github.event.inputs.osChoice || 'windows-2025', 'ubuntu') }}
         shell: bash
         env:
-          USER: ${{ github.event.inputs.customUsername || 'thyocloud' }}
-          PASS: ${{ github.event.inputs.customPassword || '' }}
-          REPO: ${{ github.event.repository.name }}
-          OS_TYPE: ${{ github.event.inputs.osChoice || 'ubuntu-xfce' }}
-          TIMEOUT_MIN: '360'
+          USER_IN: ${{ github.event.inputs.customUsername || '' }}
+          PASS_IN: ${{ github.event.inputs.customPassword || '' }}
+          NGROK_TOKEN: ${{ github.event.inputs.ngrokToken || '' }}
         run: |
-          if [ -n "$PASS" ]; then echo "::add-mask::$PASS"; fi
-          echo "Environment Terpilih: $OS_TYPE (Batas Timer: $TIMEOUT_MIN Menit)"
-          echo "Verifikasi Akses Fast Mode ke ThyoCloud..."
+          set -euo pipefail
 
-          BODY=$(jq -n --arg u "$USER" --arg p "$PASS" --arg r "$REPO" --arg o "$OS_TYPE" --argjson t "$TIMEOUT_MIN" '{username: $u, password: $p, repo: $r, os: $o, timeoutMinutes: $t}')
-
-          RES=$(curl -sS -X POST "https://thyo.cloud/api/get-core" -H "Content-Type: application/json" -d "$BODY") || { echo "[ERROR JARINGAN] Gagal menghubungi API"; exit 1; }
-
-          SUCCESS=$(echo "$RES" | jq -r '.success // false')
-          if [ "$SUCCESS" = "true" ]; then
-            echo "[OK] Akses Diterima! Menyiapkan Workspace..."
-            echo "$RES" | jq -r '.script' > /tmp/thyo_ubuntu.sh
-            chmod +x /tmp/thyo_ubuntu.sh
-            trap 'rm -f /tmp/thyo_ubuntu.sh' EXIT
-            bash /tmp/thyo_ubuntu.sh
-          else
-            MSG=$(echo "$RES" | jq -r '.message // "Akses ditolak"')
-            echo "[GAGAL] $MSG"
+          if [ -z "${NGROK_TOKEN:-}" ]; then
+            echo "[ERROR] Thiếu ngrokToken. Hãy nhập token khi chạy workflow."
             exit 1
           fi
+          echo "::add-mask::$NGROK_TOKEN"
 
-      - name: Menghubungkan ke ThyoCloud Service (macOS VNC)
-        if: ${{ startsWith(github.event.inputs.osChoice || 'ubuntu-xfce', 'macos') }}
-        shell: bash
-        env:
-          USER: ${{ github.event.inputs.customUsername || 'thyocloud' }}
-          PASS: ${{ github.event.inputs.customPassword || '' }}
-          REPO: ${{ github.event.repository.name }}
-          OS_TYPE: ${{ github.event.inputs.osChoice || 'ubuntu-xfce' }}
-          TIMEOUT_MIN: '360'
-        run: |
-          if [ -n "$PASS" ]; then echo "::add-mask::$PASS"; fi
-          echo "Environment Terpilih: $OS_TYPE (Batas Timer: $TIMEOUT_MIN Menit)"
-          echo "Verifikasi Akses Fast Mode ke ThyoCloud..."
-
-          BODY=$(USER="$USER" PASS="$PASS" REPO="$REPO" OS_TYPE="$OS_TYPE" TIMEOUT_MIN="$TIMEOUT_MIN" python3 -c 'import json,os; print(json.dumps({"username":os.environ.get("USER","thyocloud"),"password":os.environ.get("PASS",""),"repo":os.environ.get("REPO",""),"os":os.environ.get("OS_TYPE","macos-15"),"timeoutMinutes":int(os.environ.get("TIMEOUT_MIN","360"))}))')
-
-          RES=$(curl -sS -X POST "https://thyo.cloud/api/get-core" -H "Content-Type: application/json" -d "$BODY") || { echo "[ERROR JARINGAN] Gagal menghubungi API"; exit 1; }
-
-          STATUS=$(printf '%s' "$RES" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=d.get("success") is True; print("OK" if ok else d.get("message","Akses ditolak")); (open("/tmp/thyo_macos.sh","w").write(d.get("script","")) if ok else None)') || { echo "[ERROR] Respon API tidak valid"; exit 1; }
-
-          if [ "$STATUS" = "OK" ]; then
-            echo "[OK] Akses Diterima! Menyiapkan Workspace macOS..."
-            chmod +x /tmp/thyo_macos.sh
-            trap 'rm -f /tmp/thyo_macos.sh' EXIT
-            bash /tmp/thyo_macos.sh
+          # Username
+          if [ -z "${USER_IN:-}" ]; then
+            USER="rdp$(tr -dc 'a-z' < /dev/urandom | head -c 6)"
+            echo "[INFO] Username để trống -> tự sinh: $USER"
           else
-            echo "[GAGAL] $STATUS"
-            exit 1
+            USER="$USER_IN"
           fi
+
+          # Password
+          if [ -z "${PASS_IN:-}" ]; then
+            PASS=$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 16)
+            echo "[INFO] Password để trống -> tự sinh."
+          else
+            PASS="$PASS_IN"
+          fi
+          echo "::add-mask::$PASS"
+
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xrdp xfce4 xfce4-goodies dbus-x11 unzip
+          echo "xfce4-session" > ~/.xsession
+          if ! id "$USER" &>/dev/null; then sudo useradd -m -s /bin/bash "$USER"; fi
+          echo "$USER:$PASS" | sudo chpasswd
+          sudo usermod -aG sudo "$USER"
+          sudo systemctl enable xrdp
+          sudo systemctl start xrdp
+          sudo ufw allow 3389/tcp || true
+
+          curl -L -o /tmp/ngrok.zip "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.zip"
+          unzip -o /tmp/ngrok.zip -d /tmp/
+          chmod +x /tmp/ngrok
+          /tmp/ngrok config add-authtoken "$NGROK_TOKEN"
+
+          nohup /tmp/ngrok tcp 3389 --log stdout --log-format logfmt > /tmp/ngrok.log 2>&1 &
+
+          URL=""
+          for i in $(seq 1 30); do
+            sleep 2
+            URL=$(grep -oE 'url=tcp://[^ ]+' /tmp/ngrok.log | head -1 | sed 's/url=//') || true
+            [ -n "$URL" ] && break
+          done
+          if [ -z "$URL" ]; then
+            echo "[ERROR] Không lấy được URL ngrok"; cat /tmp/ngrok.log; exit 1
+          fi
+
+          echo "========================================="
+          echo " USER    : $USER"
+          echo " PASS    : $PASS"
+          echo " RDP HOST: $URL"
+          echo "========================================="
+          echo "Link CỐ ĐỊNH suốt phiên."
+
+          END=$(( $(date +%s) + 21600 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            sleep 60
+            if ! pgrep -x ngrok > /dev/null; then
+              echo "[ERROR] ngrok đã chết giữa phiên."; exit 1
+            fi
+          done
