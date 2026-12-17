@@ -1,39 +1,28 @@
-name: Personal RDP Workspace (Offline / Stable Tunnel)
+name: Windows RDP Workspace (Offline)
 
 on:
   workflow_dispatch:
     inputs:
-      osChoice:
-        description: 'Chọn môi trường'
-        required: true
-        type: choice
-        default: 'windows-2025'
-        options:
-          - windows-2025
-          - windows-2022
-          - windows-latest
-          - ubuntu-24.04
       customUsername:
-        description: 'Username RDP (bỏ trống = tự sinh ngẫu nhiên)'
+        description: 'Tên đăng nhập RDP (bỏ trống = tự tạo ngẫu nhiên)'
         required: false
         default: ''
       customPassword:
-        description: 'Password RDP (bỏ trống = tự sinh ngẫu nhiên)'
+        description: 'Mật khẩu RDP (bỏ trống = tự tạo ngẫu nhiên)'
         required: false
         default: ''
       ngrokToken:
-        description: 'Ngrok Authtoken (BẮT BUỘC - lấy tại ngrok.com)'
+        description: 'Ngrok Authtoken (BẮT BUỘC - lấy trên web ngrok)'
         required: true
         default: ''
 
 jobs:
   deploy-workspace:
-    runs-on: ${{ github.event.inputs.osChoice || 'windows-2025' }}
+    runs-on: windows-2025
     timeout-minutes: 360
 
     steps:
-      - name: RDP + ngrok TCP (Windows)
-        if: ${{ startsWith(github.event.inputs.osChoice || 'windows-2025', 'windows') }}
+      - name: Thiết lập Windows RDP + Ngrok
         shell: pwsh
         env:
           USER_IN: ${{ github.event.inputs.customUsername || '' }}
@@ -42,39 +31,37 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          # --- Token bắt buộc ---
+          # 1. Kiểm tra token
           if ([string]::IsNullOrWhiteSpace($env:NGROK_TOKEN)) {
-            Write-Host "[ERROR] Thiếu ngrokToken. Hãy nhập token khi chạy workflow."
+            Write-Host "❌ [LỖI] Chưa nhập ngrokToken!"
             exit 1
           }
           Write-Host "::add-mask::$env:NGROK_TOKEN"
 
-          # --- Username: trống thì sinh ngẫu nhiên ---
+          # 2. Tạo Username (nếu trống)
           if ([string]::IsNullOrWhiteSpace($env:USER_IN)) {
-            $suffix = -join ((1..6) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
+            $suffix = -join ((1..5) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
             $USER = "rdp$suffix"
-            Write-Host "[INFO] Username để trống -> tự sinh: $USER"
           } else {
             $USER = $env:USER_IN
           }
 
-          # --- Password: trống thì sinh ngẫu nhiên ---
+          # 3. Tạo Password (nếu trống) - ĐÃ SỬA LỖI CHO PWSh 7
           if ([string]::IsNullOrWhiteSpace($env:PASS_IN)) {
-            Add-Type -AssemblyName System.Web
-            $PASS = [System.Web.Security.Membership]::GeneratePassword(16, 4)
-            Write-Host "[INFO] Password để trống -> tự sinh."
+            $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%"
+            $PASS = -join ((1..14) | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
           } else {
             $PASS = $env:PASS_IN
           }
           Write-Host "::add-mask::$PASS"
 
-          # --- Bật RDP ---
+          # 4. Bật RDP & tối ưu
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 0 -ErrorAction SilentlyContinue
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'DWMFRAMEINTERVAL' -Value 15 -ErrorAction SilentlyContinue
 
-          # --- Tạo user ---
+          # 5. Tạo tài khoản Windows
           $secure = ConvertTo-SecureString $PASS -AsPlainText -Force
           if (-not (Get-LocalUser -Name $USER -ErrorAction SilentlyContinue)) {
             New-LocalUser -Name $USER -Password $secure -FullName "RDP User" -PasswordNeverExpires
@@ -84,7 +71,7 @@ jobs:
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member $USER -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Administrators" -Member $USER -ErrorAction SilentlyContinue
 
-          # --- Tải ngrok ---
+          # 6. Tải ngrok
           $ngrokDir = "$env:RUNNER_TEMP\ngrok"
           New-Item -ItemType Directory -Force -Path $ngrokDir | Out-Null
           $zip = "$env:RUNNER_TEMP\ngrok.zip"
@@ -93,7 +80,7 @@ jobs:
           $ngrok = "$ngrokDir\ngrok.exe"
           & $ngrok config add-authtoken $env:NGROK_TOKEN | Out-Null
 
-          # --- Chạy ngrok TCP 3389 ---
+          # 7. Chạy ngrok TCP 3389
           $log = "$env:RUNNER_TEMP\ngrok.log"
           Start-Process -FilePath $ngrok -ArgumentList "tcp","3389","--log","stdout","--log-format","logfmt" -RedirectStandardOutput $log -RedirectStandardError "$env:RUNNER_TEMP\ngrok.err" -NoNewWindow
 
@@ -108,101 +95,39 @@ jobs:
               }
             }
           }
+
           if (-not $url) {
-            Write-Host "[ERROR] Không lấy được URL ngrok. Log:"
+            Write-Host "❌ [LỖI] Không lấy được link ngrok. Kiểm tra lại Token!"
             Get-Content $log -ErrorAction SilentlyContinue
-            Get-Content "$env:RUNNER_TEMP\ngrok.err" -ErrorAction SilentlyContinue
             exit 1
           }
 
-          Write-Host "========================================="
-          Write-Host " USER    : $USER"
-          Write-Host " PASS    : $PASS"
-          Write-Host " RDP HOST: $url"
-          Write-Host "========================================="
-          Write-Host "Link CỐ ĐỊNH suốt phiên. Không tự đổi."
+          $hostPort = $url -replace '^tcp://',''
 
-          # --- Watchdog ---
+          # 8. HIỂN THỊ THÔNG TIN KẾT NỐI GỌN GÀNG
+          Write-Host ""
+          Write-Host "=================================================="
+          Write-Host "         THÔNG TIN KẾT NỐI RDP CỦA BẠN"
+          Write-Host "=================================================="
+          Write-Host "  Địa chỉ (PC Name) : $hostPort"
+          Write-Host "  Tên đăng nhập     : $USER"
+          Write-Host "  Mật khẩu          : $PASS"
+          Write-Host "--------------------------------------------------"
+          Write-Host "  Hướng dẫn:"
+          Write-Host "  1. Mở ứng dụng Remote Desktop (RDP)"
+          Write-Host "  2. Điền địa chỉ, user, pass như trên"
+          Write-Host "  3. Bấm Connect -> Yes để vào máy"
+          Write-Host "=================================================="
+          Write-Host "  (Link cố định trong suốt phiên, không tự đổi)"
+          Write-Host "=================================================="
+          Write-Host ""
+
+          # 9. Giữ máy chạy ổn định trong 360 phút
           $end = (Get-Date).AddMinutes(360)
           while ((Get-Date) -lt $end) {
             Start-Sleep -Seconds 60
             if (-not (Get-Process ngrok -ErrorAction SilentlyContinue)) {
-              Write-Host "[ERROR] ngrok đã chết giữa phiên. Link cũ không còn dùng được."
+              Write-Host "❌ [LỖI] Ngrok bị ngắt giữa chừng!"
               exit 1
             }
           }
-
-      - name: RDP + ngrok TCP (Linux)
-        if: ${{ startsWith(github.event.inputs.osChoice || 'windows-2025', 'ubuntu') }}
-        shell: bash
-        env:
-          USER_IN: ${{ github.event.inputs.customUsername || '' }}
-          PASS_IN: ${{ github.event.inputs.customPassword || '' }}
-          NGROK_TOKEN: ${{ github.event.inputs.ngrokToken || '' }}
-        run: |
-          set -euo pipefail
-
-          if [ -z "${NGROK_TOKEN:-}" ]; then
-            echo "[ERROR] Thiếu ngrokToken. Hãy nhập token khi chạy workflow."
-            exit 1
-          fi
-          echo "::add-mask::$NGROK_TOKEN"
-
-          # Username
-          if [ -z "${USER_IN:-}" ]; then
-            USER="rdp$(tr -dc 'a-z' < /dev/urandom | head -c 6)"
-            echo "[INFO] Username để trống -> tự sinh: $USER"
-          else
-            USER="$USER_IN"
-          fi
-
-          # Password
-          if [ -z "${PASS_IN:-}" ]; then
-            PASS=$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 16)
-            echo "[INFO] Password để trống -> tự sinh."
-          else
-            PASS="$PASS_IN"
-          fi
-          echo "::add-mask::$PASS"
-
-          sudo apt-get update -y
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xrdp xfce4 xfce4-goodies dbus-x11 unzip
-          echo "xfce4-session" > ~/.xsession
-          if ! id "$USER" &>/dev/null; then sudo useradd -m -s /bin/bash "$USER"; fi
-          echo "$USER:$PASS" | sudo chpasswd
-          sudo usermod -aG sudo "$USER"
-          sudo systemctl enable xrdp
-          sudo systemctl start xrdp
-          sudo ufw allow 3389/tcp || true
-
-          curl -L -o /tmp/ngrok.zip "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.zip"
-          unzip -o /tmp/ngrok.zip -d /tmp/
-          chmod +x /tmp/ngrok
-          /tmp/ngrok config add-authtoken "$NGROK_TOKEN"
-
-          nohup /tmp/ngrok tcp 3389 --log stdout --log-format logfmt > /tmp/ngrok.log 2>&1 &
-
-          URL=""
-          for i in $(seq 1 30); do
-            sleep 2
-            URL=$(grep -oE 'url=tcp://[^ ]+' /tmp/ngrok.log | head -1 | sed 's/url=//') || true
-            [ -n "$URL" ] && break
-          done
-          if [ -z "$URL" ]; then
-            echo "[ERROR] Không lấy được URL ngrok"; cat /tmp/ngrok.log; exit 1
-          fi
-
-          echo "========================================="
-          echo " USER    : $USER"
-          echo " PASS    : $PASS"
-          echo " RDP HOST: $URL"
-          echo "========================================="
-          echo "Link CỐ ĐỊNH suốt phiên."
-
-          END=$(( $(date +%s) + 21600 ))
-          while [ "$(date +%s)" -lt "$END" ]; do
-            sleep 60
-            if ! pgrep -x ngrok > /dev/null; then
-              echo "[ERROR] ngrok đã chết giữa phiên."; exit 1
-            fi
-          done
